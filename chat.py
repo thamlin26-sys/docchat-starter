@@ -1,17 +1,33 @@
-"""A terminal assistant that can read files and run four local tools."""
+"""A terminal assistant that can read/edit files, run doctests, and commit to Git."""
 import argparse
 import json
 import os
+from pathlib import Path
 import shlex
 
 from dotenv import load_dotenv
 from groq import Groq
+from tools._git_utils import get_repo_root
 from tools.calculate import calculate
 from tools.ls import ls
 from tools.cat import cat
 from tools.grep import grep
+from tools.doctests import doctests
+from tools.write_file import write_file
+from tools.write_files import write_files
+from tools.rm import rm
 
-functions = {'calculate': calculate, 'ls': ls, 'cat': cat, 'grep': grep}
+functions = {
+    'calculate': calculate,
+    'ls': ls,
+    'cat': cat,
+    'grep': grep,
+    'doctests': doctests,
+    'write_file': write_file,
+    'write_files': write_files,
+    'rm': rm,
+}
+
 tool_specs = [
     {'type': 'function', 'function': {
         'name': 'calculate', 'description': 'Evaluate an arithmetic expression.',
@@ -29,7 +45,54 @@ tool_specs = [
         'parameters': {'type': 'object', 'properties': {
             'regex': {'type': 'string'}, 'path': {'type': 'string'}},
             'required': ['regex', 'path']}}},
+    {'type': 'function', 'function': {
+        'name': 'doctests', 'description': 'Run verbose doctests on a Python file.',
+        'parameters': {'type': 'object', 'properties': {
+            'path': {'type': 'string'}}, 'required': ['path']}}},
+    {'type': 'function', 'function': {
+        'name': 'write_file',
+        'description': 'Write or patch a UTF-8 file, commit with [docchat], and run doctests if Python.',
+        'parameters': {'type': 'object', 'properties': {
+            'path': {'type': 'string'},
+            'contents': {'type': 'string'},
+            'commit_message': {'type': 'string'},
+            'diff': {'type': 'string'}},
+            'required': ['path', 'commit_message']}}},
+    {'type': 'function', 'function': {
+        'name': 'write_files',
+        'description': 'Write or patch multiple UTF-8 files in one commit and return Python doctest reports.',
+        'parameters': {'type': 'object', 'properties': {
+            'files': {
+                'type': 'array',
+                'items': {
+                    'type': 'object',
+                    'properties': {
+                        'path': {'type': 'string'},
+                        'contents': {'type': 'string'},
+                        'diff': {'type': 'string'},
+                    },
+                    'required': ['path'],
+                },
+            },
+            'commit_message': {'type': 'string'}},
+            'required': ['files', 'commit_message']}}},
+    {'type': 'function', 'function': {
+        'name': 'rm',
+        'description': 'Delete files matching a path or glob and commit with [docchat] rm <path>.',
+        'parameters': {'type': 'object', 'properties': {
+            'path': {'type': 'string'}}, 'required': ['path']}}},
 ]
+
+
+def load_agents_instructions(chat, cwd=None):
+    """Load AGENTS.md via cat if present in the working tree root."""
+    root = Path(cwd or Path.cwd())
+    if (root / 'AGENTS.md').is_file():
+        instructions = cat('AGENTS.md')
+        chat.messages.append({
+            'role': 'user',
+            'content': f'AGENTS.md:\n{instructions}',
+        })
 
 
 class Chat:
@@ -79,7 +142,7 @@ class Chat:
                 })
 
 
-def repl():
+def repl(chat=None):
     """Run manual commands without an API key, or send questions to the model.
 
     >>> from unittest.mock import patch
@@ -89,7 +152,8 @@ def repl():
     >>> with patch('builtins.input', side_effect=KeyboardInterrupt):
     ...     repl()
     """
-    chat = Chat()
+    if chat is None:
+        chat = Chat()
     try:
         while True:
             text = input('chat> ')
@@ -109,21 +173,35 @@ def repl():
 
 
 def main():
-    """Support one question on the command line or an interactive session.
+    """Verify Git repo root, optionally load AGENTS.md, and run CLI or REPL.
 
-    >>> import sys
+    >>> import sys, tempfile
     >>> from unittest.mock import patch
-    >>> with patch.object(sys, 'argv', ['chat']), patch(__name__ + '.repl') as loop:
-    ...     main()
-    ...     loop.assert_called_once()
+    >>> previous = os.getcwd()
+    >>> with tempfile.TemporaryDirectory() as folder:
+    ...     os.chdir(folder)
+    ...     with patch.object(sys, 'argv', ['chat']):
+    ...         main()
+    ...     os.chdir(previous)
+    Not a Git working tree...
     """
+    try:
+        get_repo_root(Path.cwd())
+    except RuntimeError as error:
+        print(f'Error: {error}')
+        return
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('message', nargs='?')
     args = parser.parse_args()
+
+    chat = Chat()
+    load_agents_instructions(chat, Path.cwd())
+
     if args.message:
-        print(Chat().send_message(args.message))
+        print(chat.send_message(args.message))
     else:
-        repl()
+        repl(chat)
 
 
 if __name__ == '__main__':

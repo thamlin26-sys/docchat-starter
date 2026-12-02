@@ -14,3 +14,5 @@ chat = "chat:main"
 [tool.setuptools]
 py-modules = ["chat"]
 packages = ["tools"]
+
+dependencies = ["groq", "python-dotenv", "gitpython"]
